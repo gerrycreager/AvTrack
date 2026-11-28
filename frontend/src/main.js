@@ -2130,7 +2130,7 @@ function renderCommsForm(tailNumber, sortie) {
         <div class="sortie-field"><label>Location</label>
           <select id="wp-method">
             <option value="latlon">Lat/Lon</option>
-            <option value="mgrs">MGRS</option>
+            <option value="mgrs">MGRS / USNG</option>
             <option value="named_point">Named point</option>
           </select>
         </div>
@@ -2197,7 +2197,7 @@ function renderCommsForm(tailNumber, sortie) {
 function updateWaypointLocationInputs(method) {
   const container = document.getElementById("wp-location-inputs");
   if (method === "mgrs") {
-    container.innerHTML = `<div class="sortie-field"><label>MGRS</label><input type="text" id="wp-raw-input" placeholder="16SFJ8362771646" /></div>`;
+    container.innerHTML = `<div class="sortie-field"><label>MGRS / USNG</label><input type="text" id="wp-raw-input" placeholder="16SFJ8362771646 or 16S FJ 83627 71646" /></div>`;
   } else if (method === "named_point") {
     container.innerHTML = `
       <div class="sortie-field"><label>Place name</label><input type="text" id="wp-raw-input" placeholder="over Smithville" /></div>
