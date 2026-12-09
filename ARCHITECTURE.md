@@ -7,10 +7,13 @@ written as a running log, not meant to be read front-to-back). This doc is
 
 ## Stack
 
-FastAPI backend (`backend/app/`), PostgreSQL + PostGIS, a plain-JS/Leaflet
-(not a frontend framework) single-page map at `frontend/index.html`,
-Alembic for schema migrations. No build step on the frontend — it's served
-directly, so a template change is live on reload with nothing to compile.
+FastAPI backend (`backend/app/`), PostgreSQL + PostGIS, a plain-JS/MapLibre
+GL JS (loaded via CDN `<script>` tags, not a frontend framework or build
+step) single-page map at `frontend/src/main.js`, Alembic for schema
+migrations. No build step on the frontend — it's served directly, so a
+template change is live on reload with nothing to compile. Backend runs on
+host r815 (same host as WxCOP); Postgres is on data2 — the same
+cross-host split WxCOP itself uses.
 
 ## Data flow
 
@@ -19,14 +22,26 @@ ADS-B sources (FlightAware / ADSB.lol / ADSB.fi / OpenSky)
         |  normalized by backend/app/adsb/*.py (shared base.py interface)
         v
 backend/app/ingestion/poller.py  -->  Position rows in Postgres
-        |
+        |                               |  pruned at 30 days by
+        |                               |  app/ingestion/position_retention.py
+        |                               v
+        |                            app/ingestion/heuristics.py
+        |                            (auto takeoff / full-stop-landing
+        |                             detection, see below)
         +--> backend/app/ingestion/ao_discovery_poller.py
         |      (matches CAP/PARD-shaped callsigns not yet in the roster,
-        |       scoped to the live Area of Operations)
+        |       scoped to the live Area of Operations, fast/60s)
+        +--> backend/app/ingestion/candidate_refresh_poller.py
+        |      (keeps already-discovered-but-not-yet-approved candidates'
+        |       last-seen position near-real-time)
         v
-FastAPI routers (backend/app/api/*.py)  <-->  frontend/index.html (Leaflet)
+FastAPI routers (backend/app/api/*.py)  <-->  frontend/src/main.js (MapLibre)
                                          <-->  WebSocket (app/ingestion/ws_manager.py)
                                                for live position push
+
+FAA SWIM/FDPS + STDDS relay/consumer services (deploy/, ingested via
+backend/app/api/swim.py as a distinct SWIM Position source)
+        — a further, separate data source beyond the 4 ADS-B providers above
 ```
 
 Map base layers (VFR sectional, NASR aviation detail) are fetched directly
@@ -48,10 +63,31 @@ than re-implementing it.
   provider.
 - **Sortie / SortieWaypoint** — the tasked-flight unit everything else
   hangs off: PIREPs, waypoints, and what the Ops Board actually displays
-  (sortie-scoped, not "whatever's currently transmitting").
-- **TrackingEvent / EventEdit** — detected events (e.g. takeoff/landing)
-  with an edit history, since automatic detection sometimes needs a human
-  correction.
+  (sortie-scoped, not "whatever's currently transmitting"). A waypoint's
+  position can be entered 6 ways (`WaypointLocationMethod`): lat/lon, MGRS/
+  USNG, a named point, an ICAO/NAVAID identifier, a free-text landmark, or
+  a bearing+distance from an ICAO fix — resolved via `app/geo_resolve.py`
+  against the self-hosted `NavAid`/`GazetteerPlace` tables below (a
+  deliberate choice over a live external geocoding dependency on this
+  safety-relevant log).
+- **TrackingEvent / EventEdit** — append-only detected events (takeoff,
+  landing, engine start/stop, etc.) with `detected_by` (`auto`/`manual`)
+  and a `confidence` float; corrections go through the separate `EventEdit`
+  overlay, never by mutating or deleting a `TrackingEvent` row directly.
+  Manual "Wheels Up"/"Wheels Down" logging still works via the Comms
+  quick-select; `app/ingestion/heuristics.py` additionally auto-detects
+  both from the ADS-B stream (ground-speed/altitude/airfield-proximity
+  thresholds for takeoff, and for landing, a full-stop only — confirmed by
+  no subsequent takeoff within 10 minutes, not real-time touch-and-go
+  classification, which is explicitly out of scope pending a CAP legal/IP
+  review of an adjacent patented technique).
+- **PendingLandingCandidate** — a transient table (unique on `sortie_id`)
+  holding a detected-but-unconfirmed touchdown across the ~10-minute
+  confirmation window; deliberately not a `TrackingEvent` row since most
+  candidates here are expected to be discarded (a bounce, a touch-and-go).
+- **NavAid / GazetteerPlace** — self-hosted FAA NASR navaid and USGS GNIS
+  place-name reference data backing the landmark/ICAO/bearing-distance
+  location-entry methods above.
 - **DiscoveredCallsign** — candidate unregistered aircraft seen inside the
   Area of Operations, pending approve/dismiss.
 - **User / UserSession / RegistrationRequest** — CAP ID + password + TOTP

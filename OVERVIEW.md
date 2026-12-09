@@ -33,7 +33,15 @@ PARD callsigns mean.
   is currently transmitting."
 - **Mission and sortie lifecycle**: missions, mission membership, sorties
   with waypoints and PIREPs, WMIRS sortie import so data doesn't have to be
-  typed in twice.
+  typed in twice. A waypoint's position can be logged 6 different ways —
+  lat/lon, MGRS/USNG, a named point, an ICAO/NAVAID identifier, a free-text
+  landmark, or a distance+bearing from a fix — against a self-hosted
+  gazetteer rather than a live external geocoder.
+- **Auto-detected takeoff and full-stop landing**: layered on top of manual
+  "Wheels Up"/"Wheels Down" logging, the ADS-B stream itself now detects
+  rotation/climb-out and a genuine full-stop landing (not touch-and-gos)
+  and logs the event automatically, timestamped to the actual moment it
+  happened rather than when a radio call got relayed.
 - **Self-service registration with MFA**: CAP ID + password + a TOTP
   authenticator code, admin-approved registration requests with email
   notification — no shared logins, no Gerry-in-the-loop password resets.
