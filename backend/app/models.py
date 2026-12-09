@@ -123,6 +123,53 @@ class Airfield(Base):
     hub_type: Mapped[str | None] = mapped_column(String(1))
 
 
+class NavAid(Base):
+    """FAA NASR NAVAIDs (VOR/VORTAC/NDB/TACAN/etc.), added 2026-12-09 as the
+    reference-point dataset `bearing_distance` waypoints need (the thing
+    WaypointLocationMethod's old docstring flagged as the reason that
+    method was deferred back on 2026-09-13). Imported from the *same* NASR
+    28-day subscription extract already pulled for Airfield -- see
+    scripts/import_nasr_navaids.py (parses NAV_BASE.csv, mirrors
+    import_nasr_airfields.py's shape/upsert pattern)."""
+
+    __tablename__ = "navaids"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    # NASR NAV_ID -- not always a clean 3-4 char ICAO-style code (some TACAN/
+    # NDB idents run longer), so sized the same as Airfield.icao_id/faa_id.
+    ident: Mapped[str] = mapped_column(String(10), index=True)
+    name: Mapped[str | None] = mapped_column(String(100))
+    nav_type: Mapped[str | None] = mapped_column(String(20))  # NASR NAV_TYPE, e.g. VOR/VORTAC/TACAN/NDB
+    location: Mapped[str] = mapped_column(Geometry(geometry_type="POINT", srid=4326))
+
+
+class GazetteerPlace(Base):
+    """USGS GNIS (Geographic Names Information System) National File, added
+    2026-12-09 for the `landmark` WaypointLocationMethod (e.g. "over
+    Monument, CO") -- self-hosted per Gerry's decision, rather than a live
+    external geocoding API, so comms logging has no network dependency or
+    rate limit on this path. See scripts/import_usgs_gnis.py. `state` is the
+    2-letter postal abbreviation, used to disambiguate GNIS's many duplicate
+    place names (e.g. dozens of "Springfield"s) when the caller supplies one
+    (app/geo_resolve.py's resolve_landmark())."""
+
+    __tablename__ = "gazetteer_places"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    # GNIS's own permanent FEATURE_ID -- the stable external key the
+    # importer upserts on (same pattern as Airfield.faa_id/NavAid.ident),
+    # rather than re-matching on name+state every re-run.
+    gnis_id: Mapped[str] = mapped_column(String(10), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), index=True)
+    state: Mapped[str | None] = mapped_column(String(2), index=True)
+    county: Mapped[str | None] = mapped_column(String(100))
+    # GNIS FEATURE_CLASS, e.g. "Populated Place", "Summit", "Lake" -- see
+    # import_usgs_gnis.py for the exact set imported. Populated Place is
+    # preferred when a name+state match has more than one feature class.
+    feature_class: Mapped[str] = mapped_column(String(30))
+    location: Mapped[str] = mapped_column(Geometry(geometry_type="POINT", srid=4326))
+
+
 class PositionSource(str, enum.Enum):
     flightaware = "flightaware"
     swim = "swim"  # FAA SWIM/FDPS, via the r815 relay -- see REQUIREMENTS.md 3.5
@@ -233,13 +280,23 @@ class EventEdit(Base):
 
 
 class WaypointLocationMethod(str, enum.Enum):
-    """How a SortieWaypoint's location was entered. Bearing/radial-from-navaid and
-    FAA-fix lookup are deferred (REQUIREMENTS.md 3.3, 2026-09-13 decision) -- both
-    need a reference dataset (FAA NASR navaid/fix data) not yet imported."""
+    """How a SortieWaypoint's location was entered.
+
+    `icao`/`landmark`/`bearing_distance` added 2026-12-09 per Gerry (comms
+    logging needs to accept an ICAO site, a landmark name, or a
+    distance/bearing from an ICAO airport or NAVAID, in addition to the
+    three below). `named_point` is deliberately left unchanged -- it still
+    means "free-text label, lat/lon entered manually, no geocoding" exactly
+    as it always has, so existing rows keep their real meaning. `landmark`
+    is the new, actually-geocoded method (see app/geo_resolve.py), not a
+    replacement for `named_point`."""
 
     latlon = "latlon"
     mgrs = "mgrs"
     named_point = "named_point"  # free-text place name ("over Smithville"), lat/lon entered manually
+    icao = "icao"  # raw_input is an ICAO/FAA airport identifier; resolved via Airfield
+    landmark = "landmark"  # raw_input is a free-text place name; resolved via GazetteerPlace (USGS GNIS)
+    bearing_distance = "bearing_distance"  # resolved via ref_id/distance_nm/bearing_true_deg against Airfield or NavAid
 
 
 class Sortie(Base):

@@ -2132,6 +2132,9 @@ function renderCommsForm(tailNumber, sortie) {
             <option value="latlon">Lat/Lon</option>
             <option value="mgrs">MGRS / USNG</option>
             <option value="named_point">Named point</option>
+            <option value="icao">ICAO site</option>
+            <option value="landmark">Landmark</option>
+            <option value="bearing_distance">Bearing &amp; distance from ICAO/NAVAID</option>
           </select>
         </div>
         <div id="wp-location-inputs"></div>`
@@ -2205,12 +2208,80 @@ function updateWaypointLocationInputs(method) {
         <input type="number" step="any" id="wp-lat" placeholder="lat" style="flex: 1;" />
         <input type="number" step="any" id="wp-lon" placeholder="lon" style="flex: 1;" />
       </div>`;
+  } else if (method === "icao") {
+    container.innerHTML = `<div class="sortie-field"><label>ICAO site</label><input type="text" id="wp-raw-input" placeholder="KDEN" style="text-transform: uppercase;" /></div>`;
+  } else if (method === "landmark") {
+    container.innerHTML = `
+      <div class="sortie-field"><label>Landmark</label>
+        <input type="text" id="wp-raw-input" placeholder="over Monument, CO" />
+        <button type="button" class="edit-sortie-btn" id="wp-locate-btn">Locate</button>
+      </div>
+      <div id="wp-locate-result" style="font-size: 12px; color: #9aa4ad;"></div>`;
+    document.getElementById("wp-locate-btn").addEventListener("click", () =>
+      previewWaypointLocation("landmark")
+    );
+  } else if (method === "bearing_distance") {
+    container.innerHTML = `
+      <div class="sortie-field"><label>Reference (ICAO or NAVAID)</label>
+        <input type="text" id="wp-ref-id" placeholder="DEN" style="text-transform: uppercase; flex: 1;" />
+        <label style="margin-left: 8px;">Dist (NM)</label>
+        <input type="number" step="any" min="0" id="wp-distance-nm" style="flex: 0 0 80px;" />
+        <label style="margin-left: 8px;">Bearing (true &deg;)</label>
+        <input type="number" step="any" min="0" max="360" id="wp-bearing-deg" style="flex: 0 0 80px;" />
+        <button type="button" class="edit-sortie-btn" id="wp-locate-btn">Locate</button>
+      </div>
+      <div id="wp-locate-result" style="font-size: 12px; color: #9aa4ad;"></div>`;
+    document.getElementById("wp-locate-btn").addEventListener("click", () =>
+      previewWaypointLocation("bearing_distance")
+    );
   } else {
     container.innerHTML = `
       <div class="sortie-field"><label>Lat, Lon</label>
         <input type="number" step="any" id="wp-lat" placeholder="lat" style="flex: 1;" />
         <input type="number" step="any" id="wp-lon" placeholder="lon" style="flex: 1;" />
       </div>`;
+  }
+}
+
+// Optional "Locate" preview for landmark/bearing_distance (added
+// 2026-12-09) -- these are the two methods where "the computer guessed
+// wrong" is a real risk (a geocoded free-text name, or a computed
+// destination point), so showing what it actually resolved to before the
+// user hits Submit is the accountability check. Informational only --
+// does NOT gate Submit; the server resolves authoritatively either way
+// (same safety net mgrs/icao already rely on via their own try/except), so
+// skipping the preview doesn't skip validation, it just skips the preview.
+async function previewWaypointLocation(method) {
+  const resultEl = document.getElementById("wp-locate-result");
+  resultEl.textContent = "Locating…";
+  try {
+    let url;
+    if (method === "landmark") {
+      const q = document.getElementById("wp-raw-input").value.trim();
+      if (!q) {
+        resultEl.textContent = "";
+        return;
+      }
+      url = `/api/locate/landmark?q=${encodeURIComponent(q)}`;
+    } else {
+      const ref = document.getElementById("wp-ref-id").value.trim();
+      const dist = document.getElementById("wp-distance-nm").value;
+      const bearing = document.getElementById("wp-bearing-deg").value;
+      if (!ref || !dist || !bearing) {
+        resultEl.textContent = "Reference, distance, and bearing are all required to locate.";
+        return;
+      }
+      url = `/api/locate/bearing-distance?ref=${encodeURIComponent(ref)}&dist=${encodeURIComponent(dist)}&bearing=${encodeURIComponent(bearing)}`;
+    }
+    const res = await fetch(url);
+    const data = await res.json();
+    if (!res.ok) {
+      resultEl.textContent = `Not found: ${data.detail ?? res.statusText}`;
+      return;
+    }
+    resultEl.textContent = `-> ${data.display_name} (${data.latitude.toFixed(4)}, ${data.longitude.toFixed(4)})`;
+  } catch (err) {
+    resultEl.textContent = `Locate failed: ${err}`;
   }
 }
 
@@ -2282,15 +2353,35 @@ async function submitCommsEntry(tailNumber, sortie, typeKey) {
   // kind === "waypoint" -- every current waypoint-kind COMMS_TYPES entry
   // includes "location" (see the config above), so this is always populated.
   const locationMethod = document.getElementById("wp-method").value;
+  // Methods the server resolves itself (no manual lat/lon entry) -- see
+  // app/api/sorties.py's _resolve_location(). Added icao/landmark 2026-12-09
+  // alongside the pre-existing mgrs.
+  const SERVER_RESOLVED_METHODS = new Set(["mgrs", "icao", "landmark", "bearing_distance"]);
   const lat = document.getElementById("wp-lat")?.value;
   const lon = document.getElementById("wp-lon")?.value;
-  // MGRS's own text field IS the raw_input; lat/lon methods use the coordinates
-  // themselves as raw_input (accountability -- preserves exactly what was entered).
-  const rawInputField = document.getElementById("wp-raw-input");
-  const rawInput = rawInputField ? rawInputField.value.trim() : `${lat},${lon}`;
-  if (!rawInput || (locationMethod !== "mgrs" && (!lat || !lon))) {
-    alert("Location is required.");
-    return;
+
+  let rawInput, refId, distanceNm, bearingTrueDeg;
+  if (locationMethod === "bearing_distance") {
+    refId = document.getElementById("wp-ref-id").value.trim().toUpperCase();
+    distanceNm = document.getElementById("wp-distance-nm").value;
+    bearingTrueDeg = document.getElementById("wp-bearing-deg").value;
+    if (!refId || !distanceNm || !bearingTrueDeg) {
+      alert("Reference, distance, and bearing are all required.");
+      return;
+    }
+    // Human-readable summary for the log (accountability) -- the three
+    // structured values above are what the server actually resolves from.
+    rawInput = `${distanceNm}NM @${Number(bearingTrueDeg).toFixed(0).padStart(3, "0")}T from ${refId}`;
+  } else {
+    // mgrs/icao/landmark's own text field IS the raw_input; lat/lon and
+    // named_point use the coordinates themselves as raw_input
+    // (accountability -- preserves exactly what was entered).
+    const rawInputField = document.getElementById("wp-raw-input");
+    rawInput = rawInputField ? rawInputField.value.trim() : `${lat},${lon}`;
+    if (!rawInput || (!SERVER_RESOLVED_METHODS.has(locationMethod) && (!lat || !lon))) {
+      alert("Location is required.");
+      return;
+    }
   }
 
   const body = {
@@ -2299,6 +2390,9 @@ async function submitCommsEntry(tailNumber, sortie, typeKey) {
     raw_input: rawInput,
     latitude: lat ? parseFloat(lat) : null,
     longitude: lon ? parseFloat(lon) : null,
+    ref_id: refId ?? null,
+    distance_nm: distanceNm ? parseFloat(distanceNm) : null,
+    bearing_true_deg: bearingTrueDeg ? parseFloat(bearingTrueDeg) : null,
     time_utc: timeUtc,
     logged_by: loggedByName(),
     comments,

@@ -13,11 +13,11 @@ safety-critical the way a timestamp is.
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-import mgrs
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import geo_resolve
 from app.api.events import _effective_time, _get_aircraft_or_404, _to_event_out
 from app.auth import optional_mission_member, require_time_logging_permission
 from app.db import get_session
@@ -46,7 +46,6 @@ from app.schemas import (
 )
 
 router = APIRouter(tags=["sorties"])
-_mgrs = mgrs.MGRS()
 
 # find/pirep/rtb added 2026-10-26 for the comms quick-select menu
 # (REQUIREMENTS.md 3.3) -- same repeatable-waypoint mechanism as
@@ -143,17 +142,54 @@ async def _reload_sortie(sortie_id, session: AsyncSession) -> Sortie:
     return result.scalar_one()
 
 
-def _resolve_location(method: WaypointLocationMethod, raw_input: str, lat: float | None, lon: float | None):
+async def _resolve_location(
+    session: AsyncSession,
+    method: WaypointLocationMethod,
+    raw_input: str,
+    lat: float | None,
+    lon: float | None,
+    ref_id: str | None = None,
+    distance_nm: float | None = None,
+    bearing_true_deg: float | None = None,
+) -> tuple[float, float]:
+    """Single server-side dispatch point for every WaypointLocationMethod --
+    delegates the actual per-method logic to app/geo_resolve.py (shared with
+    app/api/locate.py's live-preview endpoints) so it's implemented once."""
     if method == WaypointLocationMethod.mgrs:
         try:
-            resolved_lat, resolved_lon = _mgrs.toLatLon(raw_input.replace(" ", "").upper())
-        except Exception as exc:
-            raise HTTPException(400, f"Could not parse MGRS/USNG grid '{raw_input}': {exc}") from exc
+            resolved_lat, resolved_lon, _display = geo_resolve.resolve_mgrs(raw_input)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return resolved_lat, resolved_lon
+    if method == WaypointLocationMethod.icao:
+        try:
+            resolved_lat, resolved_lon, _display = await geo_resolve.resolve_icao(session, raw_input)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return resolved_lat, resolved_lon
+    if method == WaypointLocationMethod.landmark:
+        try:
+            resolved_lat, resolved_lon, _display = await geo_resolve.resolve_landmark(session, raw_input)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return resolved_lat, resolved_lon
+    if method == WaypointLocationMethod.bearing_distance:
+        if ref_id is None or distance_nm is None or bearing_true_deg is None:
+            raise HTTPException(
+                422, "ref_id, distance_nm, and bearing_true_deg are all required for location_method='bearing_distance'"
+            )
+        try:
+            resolved_lat, resolved_lon, _display = await geo_resolve.resolve_bearing_distance(
+                session, ref_id, distance_nm, bearing_true_deg
+            )
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
         return resolved_lat, resolved_lon
     # latlon and named_point both require the caller to have already resolved/entered
-    # coordinates -- named_point has no gazetteer yet (REQUIREMENTS.md 3.3
-    # 2026-09-13 decision: deferred), so the user enters them manually alongside the
-    # place name.
+    # coordinates -- named_point has no gazetteer (that's what the new `landmark`
+    # method is for), so the user enters them manually alongside the place name.
     if lat is None or lon is None:
         raise HTTPException(422, f"latitude/longitude are required for location_method={method.value!r}")
     return lat, lon
@@ -443,7 +479,16 @@ async def add_waypoint(
     except ValueError:
         raise HTTPException(422, f"Unknown location_method '{body.location_method}'") from None
 
-    latitude, longitude = _resolve_location(location_method, body.raw_input, body.latitude, body.longitude)
+    latitude, longitude = await _resolve_location(
+        session,
+        location_method,
+        body.raw_input,
+        body.latitude,
+        body.longitude,
+        ref_id=body.ref_id,
+        distance_nm=body.distance_nm,
+        bearing_true_deg=body.bearing_true_deg,
+    )
 
     event = TrackingEvent(
         aircraft_id=sortie.aircraft_id,

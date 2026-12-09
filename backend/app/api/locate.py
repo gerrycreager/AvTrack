@@ -31,6 +31,7 @@ from geoalchemy2.shape import to_shape
 import re
 import mgrs
 
+from app import geo_resolve
 from app.db import get_session
 from app.models import Airfield
 
@@ -77,6 +78,38 @@ async def locate_mgrs(grid: str):
     center_lat = sum(c[0] for c in bounds) / 4
     center_lon = sum(c[1] for c in bounds) / 4
     return {"latitude": center_lat, "longitude": center_lon, "bounds": bounds}
+
+
+@router.get("/landmark")
+async def locate_landmark(q: str, session: AsyncSession = Depends(get_session)):
+    """Live preview for the comms-log `landmark` method (added 2026-12-09) --
+    lets the frontend show what a free-text place name actually resolved to
+    (name/county/state) before the user submits, since this is the one
+    method where "the computer guessed wrong" is a real risk. See
+    app/geo_resolve.py's resolve_landmark() for the matching/disambiguation
+    rules."""
+    try:
+        lat, lon, display_name = await geo_resolve.resolve_landmark(session, q)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"latitude": lat, "longitude": lon, "display_name": display_name}
+
+
+@router.get("/bearing-distance")
+async def locate_bearing_distance(
+    ref: str, dist: float, bearing: float, session: AsyncSession = Depends(get_session)
+):
+    """Live preview for the comms-log `bearing_distance` method (added
+    2026-12-09) -- `bearing` is TRUE degrees, not magnetic (no
+    magnetic-variation lookup for v1; stated explicitly in the frontend
+    label too)."""
+    try:
+        lat, lon, display_name = await geo_resolve.resolve_bearing_distance(session, ref, dist, bearing)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"latitude": lat, "longitude": lon, "display_name": display_name}
 
 
 def _precision_box(cleaned_mgrs: str) -> list[list[float]] | None:

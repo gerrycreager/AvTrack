@@ -190,11 +190,18 @@ class SortiePatchIn(BaseModel):
 
 class WaypointCreateIn(BaseModel):
     waypoint_type: str  # in_grid / out_grid / ops_check / find / pirep / rtb
-    location_method: str  # latlon / mgrs / named_point
+    location_method: str  # latlon / mgrs / named_point / icao / landmark / bearing_distance
     raw_input: str
-    # Required for latlon and named_point; resolved server-side for mgrs.
+    # Required for latlon and named_point; resolved server-side for
+    # mgrs/icao/landmark/bearing_distance.
     latitude: float | None = None
     longitude: float | None = None
+    # bearing_distance-only (added 2026-12-09): reference ICAO airport or
+    # NAVAID identifier, distance in nautical miles, and TRUE (not magnetic)
+    # bearing in degrees -- see app/geo_resolve.py's resolve_bearing_distance().
+    ref_id: str | None = None
+    distance_nm: float | None = None
+    bearing_true_deg: float | None = None
     time_utc: datetime | None = None
     logged_by: str = "unknown"
     # Per-type fields (REQUIREMENTS.md 3.3) -- the backend accepts any of these
