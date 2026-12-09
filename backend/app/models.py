@@ -443,6 +443,52 @@ class Sortie(Base):
     __table_args__ = (UniqueConstraint("mission_id", "wmirs_sortie_id", name="uq_sortie_mission_wmirs_id"),)
 
 
+class PendingLandingCandidate(Base):
+    """A touchdown app/ingestion/heuristics.py has detected but not yet confirmed
+    as a genuine full-stop landing -- added 2026-12-09 for auto-detected "Wheels
+    Down" (per Gerry: an airfield touchdown counts once there's no subsequent
+    takeoff within 10 minutes). Deliberately a separate transient table, not a
+    TrackingEvent row: TrackingEvent is append-only/never-deleted (this app's
+    flight-time-of-record audit trail), but most candidates here are expected to
+    just get discarded (a touch-and-go, a low pass) -- writing those into the
+    permanent record and then deleting them would violate that invariant.
+
+    One row survives across the ~10-20 poll cycles (30-60s each) a 10-minute
+    confirmation window spans, which is also why this is DB-backed rather than
+    in-memory in the poller process -- a restart mid-window must not silently
+    drop a legitimate touchdown.
+
+    sortie_id is unique: the creation gate (takeoff_event_id set, landing_event_id
+    still null) means at most one landing can legitimately be "in progress" per
+    sortie at a time; a second detection for the same sortie while one's already
+    pending is re-detection or a bounce, not a different landing, and the
+    uniqueness also backstops the concurrent-poller race described in
+    app/ingestion/poller.py."""
+
+    __tablename__ = "pending_landing_candidates"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    sortie_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("sorties.id"), unique=True)
+    aircraft_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("aircraft.id"), index=True)
+    # The interpolated touchdown instant -- becomes the eventual TrackingEvent's
+    # event_time_utc verbatim on confirm, unchanged by how long confirmation takes.
+    candidate_ts_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    # Plain floats, not PostGIS -- this table is small/transient and never
+    # spatially queried in SQL (proximity checks happen in Python via
+    # pyproj.Geod, same as the rest of app/ingestion/heuristics.py), matching
+    # the DiscoveredCallsign.last_latitude/last_longitude precedent above.
+    candidate_latitude: Mapped[float] = mapped_column(Float)
+    candidate_longitude: Mapped[float] = mapped_column(Float)
+    destination_airfield_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("airfields.id"))
+    # Traceability only (debugging a live detection), not read by the sweep logic.
+    triggering_position_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("positions.id"))
+    # Cached from the bracketing sample pair at candidate-creation time, so the
+    # eventual TrackingEvent.confidence calc at confirm time doesn't need to
+    # re-derive it from positions that may have since aged out.
+    bracket_seconds: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class SortieWaypoint(Base):
     """An in-grid/out-grid/operations-check/find/pirep/RTB entry within a sortie
     (REQUIREMENTS.md 3.3, added 2026-09-13 per Gerry; find/pirep/rtb added
