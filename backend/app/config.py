@@ -93,6 +93,21 @@ class Settings(BaseSettings):
     # single global setting can only be correct for one of those at a time
     # (found live 2026-10-22: flipping a global secure=True broke LAN login).
     session_ttl_hours: int = 12
+    # /ws/positions token bridge (found live 2026-12-11): r815's avtrack.conf gates
+    # everything under <Location /> with Basic Auth, but a browser's native
+    # WebSocket() has no way to attach an Authorization header, so the WS upgrade
+    # was 401'ing on every single attempt -- live positions never updated, map
+    # looked dead, nothing in the backend logs since Apache rejected it before the
+    # request ever reached here. Fix: carve /ws/positions out of Apache's Basic
+    # Auth and gate it with this short-lived signed token instead (see
+    # app/api/ws.py). Empty string means "generate one at import time" -- fine
+    # since tokens are fetched fresh right before each connect/reconnect, so a
+    # backend restart invalidating outstanding tokens is a non-issue. Deliberately
+    # separate from the CAP-ID+TOTP session login above -- that's a not-yet-required
+    # rollout (app/api/auth.py), this only needs to preserve the current
+    # anonymous-but-Basic-Auth-gated access level, not add a new one.
+    ws_token_secret: str = ""
+    ws_token_ttl_seconds: int = 60
     # Hard retention policy for raw Position rows (REQUIREMENTS.md 3.5, added
     # 2026-10-19). Per Gerry: a hard cutoff, 30 days initially, "could decrease to
     # 14 days" -- config-driven so tightening it later is a one-line .env change,

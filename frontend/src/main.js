@@ -1536,9 +1536,24 @@ function renderPanel() {
 
 let wsConnected = false;
 
-function connectWebSocket() {
+// /ws/positions needs a short-lived token, not Basic Auth -- the browser's
+// WebSocket API has no way to attach an Authorization header, which is exactly
+// why this was 401'ing on every attempt until 2026-12-11 (see backend
+// app/api/ws.py). The plain fetch() below still carries the page's cached Basic
+// Auth credentials normally, so this only works once that's already satisfied.
+async function connectWebSocket() {
+  let token;
+  try {
+    const resp = await fetch("/api/ws-token");
+    if (!resp.ok) throw new Error(`ws-token fetch failed: HTTP ${resp.status}`);
+    ({ token } = await resp.json());
+  } catch (err) {
+    console.error("Could not get a WebSocket token, retrying:", err);
+    setTimeout(connectWebSocket, 3000);
+    return;
+  }
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/ws/positions`);
+  const ws = new WebSocket(`${proto}://${location.host}/ws/positions?token=${encodeURIComponent(token)}`);
   ws.onopen = () => {
     wsConnected = true;
     renderPanel(); // flips "Connecting..." to "no aircraft reporting" even with zero data so far
