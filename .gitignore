@@ -18,3 +18,6 @@ jumpstart/
 jumpstart-stdds/
 *.xlsm
 .claude/
+# Daily FAA fleet report snapshot (scripts/build_faa_cap_fleet.py) -- regenerated
+# every day by scripts/daily_cap_update.sh, not meant to be versioned.
+cap_aircraft_faa_*.csv
