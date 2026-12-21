@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     # Pause ADS-B polling without removing the key -- see the RATE LIMIT / QUOTA note
     # in app/adsb/flightaware.py.
     adsb_polling_enabled: bool = True
-    default_callsign_prefixes: str = "CAP,PARD"
+    default_callsign_prefixes: str = "CAP,PARD,RCANE"
     # Conservative default pending a known AeroAPI quota/rate limit -- see the
     # RATE LIMIT / QUOTA note in app/adsb/flightaware.py. Raise once that's known.
     adsb_poll_interval_seconds: int = 60
@@ -34,7 +34,16 @@ class Settings(BaseSettings):
     # adsb.lol is free/unauthenticated with no per-call cost (unlike AeroAPI), so this
     # defaults on independently of adsb_polling_enabled -- see app/adsb/adsb_lol.py.
     adsblol_polling_enabled: bool = True
-    adsblol_poll_interval_seconds: int = 30
+    # Raised 30 -> 90 2026-12-21: this poller's one bulk /v2/reg/ call carries every
+    # active tail, and the active fleet grew ~10x (47 -> 461) from the 2026-12-19
+    # discovery-backlog bulk-approve without this cadence being revisited. Root
+    # cause of a ~20h near-continuous adsb.lol rate-limit blackout on 2026-12-20
+    # (app/adsb/rate_limit.py's shared adsb_lol RateLimiter instance pinned at its
+    # 3600s cooldown ceiling almost the entire day) -- this poller is the dominant
+    # load source sharing that instance with the much lighter discovery sweep/
+    # candidate-refresh pollers, so tripping it blacks out discovery too. See
+    # project_avtrack_roster_discovery_backlog_dec2026.md for the full incident.
+    adsblol_poll_interval_seconds: int = 90
     # Air Ops Status Board (REQUIREMENTS.md 3.3) "missing aircraft" trigger, minutes
     # past the computed ETA -- changed 2026-10-14 from the CAWG AOBD course's local
     # 10-minute default to CAPR 70-10 draft S10.11.4.5.3.1's national "missing
@@ -77,12 +86,14 @@ class Settings(BaseSettings):
     # 2026-10-15) -- see app.ingestion.candidate_refresh_poller's docstring for why
     # this exists (found live: a known candidate's position lagged by up to a full
     # slow-sweep lap even though adsb.lol itself had sub-second-fresh data for it).
-    # 30s matches the registered-aircraft poller's cadence (adsb_poll_interval_seconds
-    # default) since both use the identical one-bulk-call-per-cycle /v2/reg/ shape,
-    # already proven safe against adsb.lol's rate limit at that cadence/tail-count.
+    # Matches adsblol_poll_interval_seconds (raised 30 -> 90 2026-12-21, see that
+    # field's comment) since both use the identical one-bulk-call-per-cycle
+    # /v2/reg/ shape against the same shared adsb.lol rate limit -- this poller's
+    # own payload is small (just the handful of undismissed candidates) but it
+    # still counts against that shared budget.
     # Same kill-switch convention as adsb_polling_enabled.
     candidate_refresh_polling_enabled: bool = True
-    candidate_refresh_poll_interval_seconds: int = 30
+    candidate_refresh_poll_interval_seconds: int = 90
     # Per-user/per-mission accounts (REQUIREMENTS.md open question 7, added
     # 2026-10-16 per Gerry). Sessions are opaque random tokens (app/auth.py),
     # not signed JWTs, so there's no secret key to manage -- just a TTL.

@@ -53,6 +53,13 @@ RADIUS_NM = 250
 
 # Coarse CONUS grid, biased toward populated areas where CAP is more likely to be
 # flying -- not a gap-free tiling of the whole country (see module docstring).
+#
+# CONUS-only was a real gap, same class of bug as feedback_cap_operating_area_not_conus_only
+# documents elsewhere in WxCOP -- CAP's operating area is never CONUS-only, AK/HI/PR wings
+# fly too (found 2026-12-19, Gerry: "we need to make sure aircraft in AK/HI/PR are being
+# captured"). adsb.lol's point-radius cap is 250nm (ADSB_LOL_MAX_RADIUS_NM in
+# app/integrations/adsb_discovery.py), so AK needs 2 points to get reasonable reach across
+# its much larger area; HI and PR each fit comfortably in one.
 GRID_POINTS = [
     (47.6, -122.3),  # Seattle
     (45.5, -122.7),  # Portland
@@ -76,6 +83,10 @@ GRID_POINTS = [
     (40.7, -74.0),  # NYC
     (42.4, -71.1),  # Boston
     (39.3, -85.9),  # Columbus/Indianapolis (KBAK area -- CAP's own current ops area)
+    (61.2, -149.9),  # Anchorage, AK
+    (64.8, -147.7),  # Fairbanks, AK
+    (21.3, -157.9),  # Honolulu, HI -- 250nm from here reaches the whole main island chain
+    (18.4, -66.1),  # San Juan, PR -- 250nm from here reaches all of PR + USVI
 ]
 
 

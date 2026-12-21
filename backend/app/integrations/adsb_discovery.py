@@ -11,6 +11,10 @@ repeated here.
 
 PARD callsigns follow the same numeric-suffix shape as CAP's, just a different
 prefix word (confirmed with Gerry 2026-10-14): "PARD123", "PARD 123", etc.
+
+RCANE replaced PARD as CAP-USAF's tasking callsign (Gerry, 2026-12-21) -- PARD is
+retired going forward but still matched here so historical PARD sightings already
+in the DB keep resolving correctly.
 """
 
 import logging
@@ -36,7 +40,7 @@ ADSB_LOL_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
 # adsb.lol's point-radius endpoint caps the radius at 250nm.
 ADSB_LOL_MAX_RADIUS_NM = 250
 
-CALLSIGN_RE = re.compile(r"^(CAP|PARD)\s?\d+$", re.IGNORECASE)
+CALLSIGN_RE = re.compile(r"^(CAP|PARD|RCANE)\s?\d+$", re.IGNORECASE)
 
 # Staleness cutoff for the discovered-candidates list (REQUIREMENTS.md 3.1, added
 # 2026-10-18). Found live: list_discovered never filtered by recency at all, so a
