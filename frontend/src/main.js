@@ -575,6 +575,10 @@ async function refreshAirfields() {
     // both need latestAirfieldRows to be current anyway.
     if (airfieldDisplayMode === "impacts") fetchFlightImpactsData();
     else if (airfieldDisplayMode === "station-plot") fetchStationPlotData();
+    // CAPR 70-10 overlay is independent of airfieldDisplayMode -- piggyback
+    // its own refetch here too rather than a second moveend timer.
+    if (capr7010Enabled) fetchCapr7010Data();
+    else renderCapr7010Markers(); // latestAirfieldRows changed -- drop markers for airfields that fell out of view
   } catch (err) {
     console.error("Failed to load airfields", err);
   }
@@ -655,6 +659,20 @@ const stationPlotMarkers = new Map(); // airfield id -> maplibregl.Marker
 let weatherPollInterval = null;
 const WEATHER_POLL_MS = 2 * 60 * 1000; // matches EWMC's own refresh cadence
 
+// Independent of airfieldDisplayMode -- draws its own small offset dot rather
+// than touching airfields-layer's circle-color, so it can be on at the same
+// time as any of the three radio modes above without the color-conflict
+// Gerry's 2026-10-14 call was about. Ported from WxCOP/EWMC's combined
+// CAPR-70-10 + Flight Category view (2026-12-27): same /api/weather/impacts
+// data the "Flight Impacts" radio mode already uses, just rendered as a
+// second marker instead of the main dot's fill, plus folded into the click
+// popups below so Flight Category and CAPR 70-10 show together there too.
+let capr7010Enabled = false;
+let capr7010ByIcao = {};
+const capr7010Markers = new Map(); // airfield id -> maplibregl.Marker
+let capr7010PollInterval = null;
+const CAPR7010_COLORS = { GREEN: "#2e7d32", YELLOW: "#fdd835", RED: "#c62828" };
+
 function currentBoundsParam() {
   const b = map.getBounds();
   return `${b.getWest()},${b.getSouth()},${b.getEast()},${b.getNorth()}`;
@@ -664,6 +682,99 @@ function clearStationPlotMarkers() {
   for (const marker of stationPlotMarkers.values()) marker.remove();
   stationPlotMarkers.clear();
 }
+
+function clearCapr7010Markers() {
+  for (const marker of capr7010Markers.values()) marker.remove();
+  capr7010Markers.clear();
+}
+
+// Appended to both click-popup builders below so Flight Category (already
+// shown there) and CAPR 70-10 status show together, same combined view as
+// EWMC's hover-tooltip fold-in -- AvTrack has no hover tooltip on these
+// markers (click-popup only, per the REQUIREMENTS.md 3.3a comment above), so
+// this folds into the popup instead rather than inventing a hover affordance
+// that doesn't otherwise exist here.
+function capr7010PopupLine(icaoId) {
+  const apt = icaoId ? capr7010ByIcao[icaoId] : null;
+  if (!apt) return "";
+  const color = CAPR7010_COLORS[apt.color] || "#808080";
+  const worst = apt.worst_param ? ` (${apt.worst_param})` : "";
+  return `<div style="margin-top:2px;"><span style="color:${color}; font-weight:700;">CAPR 70-10: ${apt.color_label || "Unknown"}</span>${worst}</div>`;
+}
+
+function renderCapr7010Markers() {
+  if (!capr7010Enabled) { clearCapr7010Markers(); return; }
+  const zoom = map.getZoom();
+  const seen = new Set();
+  for (const a of latestAirfieldRows) {
+    const apt = a.icao_id ? capr7010ByIcao[a.icao_id] : null;
+    if (!apt) continue;
+    // Same zoom floor as the Station Plot flight-category symbol this is
+    // meant to sit beside, not the more permissive maxAirfieldTierForZoom
+    // bound latestAirfieldRows itself was fetched with.
+    const minZ = STATION_PLOT_MIN_ZOOM[a.station_plot_tier] ?? 6;
+    if (zoom < minZ) continue;
+    seen.add(a.id);
+    const color = CAPR7010_COLORS[apt.color] || "#808080";
+    let marker = capr7010Markers.get(a.id);
+    if (!marker) {
+      const el = document.createElement("div");
+      el.style.width = "10px";
+      el.style.height = "10px";
+      el.style.borderRadius = "50%";
+      el.style.border = "1.5px solid #000";
+      el.style.boxShadow = "0 0 3px rgba(0,0,0,0.5)";
+      marker = new maplibregl.Marker({ element: el, offset: [10, -10] }).setLngLat([a.longitude, a.latitude]).addTo(map);
+      capr7010Markers.set(a.id, marker);
+    }
+    marker.getElement().style.background = color;
+    marker.getElement().title = `${a.icao_id} — CAPR 70-10: ${apt.color_label || "Unknown"}${apt.worst_param ? ` (${apt.worst_param})` : ""}`;
+  }
+  for (const [id, marker] of capr7010Markers.entries()) {
+    if (!seen.has(id)) {
+      marker.remove();
+      capr7010Markers.delete(id);
+    }
+  }
+}
+
+async function fetchCapr7010Data() {
+  const statusEl = document.getElementById("capr7010-status");
+  try {
+    const res = await fetch(`/api/weather/impacts?bounds=${currentBoundsParam()}&hour=1&op=vfr`);
+    const data = await res.json();
+    if (!data.available) {
+      capr7010ByIcao = {};
+      clearCapr7010Markers();
+      if (statusEl) statusEl.textContent = "CAPR 70-10 unavailable (WxCOP unreachable)";
+      return;
+    }
+    capr7010ByIcao = {};
+    for (const a of data.airports) {
+      if (a.station_id) capr7010ByIcao[a.station_id] = a;
+    }
+    renderCapr7010Markers();
+    if (statusEl) statusEl.textContent = `CAPR 70-10 (${data.airports.length} stations)`;
+  } catch (err) {
+    console.error("Failed to load CAPR 70-10 data", err);
+    if (statusEl) statusEl.textContent = "CAPR 70-10 unavailable";
+  }
+}
+
+document.getElementById("capr7010-toggle").addEventListener("change", (e) => {
+  capr7010Enabled = e.target.checked;
+  clearInterval(capr7010PollInterval);
+  capr7010PollInterval = null;
+  if (capr7010Enabled) {
+    fetchCapr7010Data();
+    capr7010PollInterval = setInterval(fetchCapr7010Data, WEATHER_POLL_MS);
+  } else {
+    capr7010ByIcao = {};
+    clearCapr7010Markers();
+    const statusEl = document.getElementById("capr7010-status");
+    if (statusEl) statusEl.textContent = "";
+  }
+});
 
 async function fetchFlightImpactsData() {
   const statusEl = document.getElementById("airfield-mode-status");
@@ -835,6 +946,16 @@ function formatRawWxText(raw) {
   return `<pre style="white-space:pre-wrap; font: 11px ui-monospace, monospace; margin:4px 0 0; max-height:180px; overflow-y:auto;">${esc}</pre>`;
 }
 
+// hfmetar/MADIS-sourced stations store MADIS's own comma-delimited internal
+// record in WxCOP's observations.metar.raw_text, not real WMO METAR text (see
+// ingest_madis_surface.py's write_metar_rows docstring on r815) -- same guard
+// ported here 2026-12-27 after finding/fixing the same leak across four WxCOP
+// templates. TAF raw_text is never MADIS-sourced, so this is only applied to
+// the METAR call site below, not formatRawWxText's other two callers.
+function looksLikeRealMetar(raw) {
+  return /^(?:(?:METAR|SPECI)\s+)?[A-Z0-9]{3,4}\s+\d{6}Z/.test(raw || "");
+}
+
 async function showNearestTafPopup(lngLat, metar) {
   const popup = new maplibregl.Popup({ closeButton: true })
     .setLngLat(lngLat)
@@ -855,7 +976,7 @@ async function showNearestTafPopup(lngLat, metar) {
         ? ""
         : ` <span style="color:#888; font-weight:normal;">(nearest TAF: ${data.station_id}, ${data.distance_nm}nm)</span>`;
     popup.setHTML(
-      `<div style="font-size:12px; min-width:260px;"><strong>${metar.station_id}</strong>${srcNote}${formatRawWxText(data.raw_text)}</div>`
+      `<div style="font-size:12px; min-width:260px;"><strong>${metar.station_id}</strong>${srcNote}${capr7010PopupLine(metar.station_id)}${formatRawWxText(data.raw_text)}</div>`
     );
   } catch (err) {
     popup.setHTML(`<div style="font-size:12px;"><strong>${metar.station_id}</strong><hr><span style="color:#888;">TAF lookup failed</span></div>`);
@@ -898,7 +1019,7 @@ async function showAirfieldWeatherPopup(lngLat, icaoId, headerHtml) {
           <span style="color:${color}; font-weight:700;">${obs.flight_category || ""}</span>
           &nbsp;Wind ${wind}&nbsp;·&nbsp;${temp}/${dew}&nbsp;·&nbsp;Vis ${obs.visibility_sm ?? "?"}SM
         </div>
-        ${formatRawWxText(obs.raw_text)}`;
+        ${looksLikeRealMetar(obs.raw_text) ? formatRawWxText(obs.raw_text) : ""}`;
     } else if (data.metar_note) {
       metarHtml = `<div style="color:#888; margin-top:4px;">${data.metar_note}</div>`;
     }
@@ -914,7 +1035,7 @@ async function showAirfieldWeatherPopup(lngLat, icaoId, headerHtml) {
     const kqHtml = kqAssoc
       ? `<div style="background:#1a3a5c; color:#7ec8e3; padding:3px 6px; border-radius:3px; font-size:10px; margin-top:4px;">KQ Association: ${kqAssoc.kq_station} ↔ ${kqAssoc.host_station}${kqAssoc.notes ? ` — ${kqAssoc.notes}` : ""}</div>`
       : "";
-    popup.setHTML(`<div style="font-size:12px; min-width:260px;">${headerHtml}${metarHtml}${kqHtml}${tafHtml}</div>`);
+    popup.setHTML(`<div style="font-size:12px; min-width:260px;">${headerHtml}${metarHtml}${capr7010PopupLine(icaoId)}${kqHtml}${tafHtml}</div>`);
   } catch (err) {
     popup.setHTML(`<div style="font-size:12px; min-width:220px;">${headerHtml}<br><span style="color:#888;">Weather lookup failed</span></div>`);
   }

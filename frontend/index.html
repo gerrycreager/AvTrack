@@ -428,6 +428,12 @@
     <label><input type="radio" name="airfield-mode" value="impacts" /> Flight Impacts</label>
     <label><input type="radio" name="airfield-mode" value="station-plot" /> Station Plot</label>
     <div id="airfield-mode-status"></div>
+    <!-- Independent of the radio group above (not stackable with it the way tier/
+         impacts/station-plot's shared circle-color is, per Gerry 2026-10-14) -- this
+         draws its own small offset dot + folds a CAPR 70-10 line into the click
+         popups, same combined view as WxCOP/EWMC's, ported 2026-12-27. -->
+    <label><input type="checkbox" id="capr7010-toggle" /> CAPR 70-10 Status (overlay)</label>
+    <div id="capr7010-status" style="font-size:10px;color:#9aa4ad;min-height:12px;"></div>
     <div class="divider"></div>
     <h3>Mission Layers</h3>
     <div id="gis-upload-row">
